@@ -1,0 +1,9 @@
+huffman/huffman
+contador-bytes/contador_bytes
+a.out
+*.o
+archivoComprimido.txt
+archivoDescomprimido*
+tablaCodigos.txt
+datosArbol.txt
+.vscode/

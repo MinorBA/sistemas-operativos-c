@@ -38,6 +38,15 @@ typedef struct
     char codigo[100];
 } codigoHuffman;
 
+typedef struct
+{
+    long inicio;
+    long fin;
+} Bloque;
+
+Bloque *bloques;
+
+
 // VARIABLES
 ll numHilos = 4;
 
@@ -85,7 +94,7 @@ void printNode(Node *);
 int isLeaf(Node *);
 void concatenarStrings(char *, char *, char *);
 
-void *contarFrecuenciasBytes();
+void *contarFrecuenciasBytes(void *);
 void imprimirArrayFrecuencias();
 void buildHuffmanTree();
 void buildCodeTable(Node *, char *);
@@ -117,14 +126,22 @@ int main(int argc, char *argv[])
     // nombre del archivo de salida
 
     // printf("argc:%d\n",argc);
-    if (argc >= 2)
+    if (argc < 3)
     {
-        strcpy(inputFileName, argv[1]);
+        fprintf(stderr, "Uso: %s <numero_de_hilos> <archivo>\n", argv[0]);
+        return 1;
+    }
+    numHilos = atoll(argv[1]);
+    if (numHilos < 1)
+        numHilos = 1;
+    {
+        strcpy(inputFileName, argv[2]);
         // printf("entrada:%s\n",inputFileName);
         extensionFile = strrchr(inputFileName, '.'); // extension = extension + 1
 
         // strcpy(outputFileName, argv[2]);
-        strcat(archivoDescomprimido, extensionFile);
+        if (extensionFile != NULL)
+            strcat(archivoDescomprimido, extensionFile);
         // printf("salida:%s\n",archivoDescomprimido);
     }
     
@@ -142,16 +159,32 @@ int main(int argc, char *argv[])
 
     // Liberar memoria
     free(hilos);
+    free(bloques);
     
     printf("FIN\n");
     return 0;
 }
 
+// Divide el archivo en tantos bloques como hilos y lanza un hilo por bloque.
 void crearHilosContadores()
 {
+    FILE *f = fopen(inputFileName, "rb");
+    if (f == NULL)
+    {
+        fprintf(stderr, "ERROR: no se pudo abrir el archivo de entrada\n");
+        exit(1);
+    }
+    fseek(f, 0, SEEK_END);
+    long tam = ftell(f);
+    fclose(f);
+
+    bloques = (Bloque *)malloc(numHilos * sizeof(Bloque));
+    long porHilo = tam / (long)numHilos;
     for (ll i = 0; i < numHilos; i++)
     {
-        if (pthread_create(&hilos[i], NULL, &contarFrecuenciasBytes, NULL) != 0)
+        bloques[i].inicio = (long)i * porHilo;
+        bloques[i].fin = (i == numHilos - 1) ? tam : (long)(i + 1) * porHilo;
+        if (pthread_create(&hilos[i], NULL, &contarFrecuenciasBytes, &bloques[i]) != 0)
         {
             fprintf(stderr, "ERROR: no se pudo crear el hilo lector numero: %lld.\n", i + 1);
             exit(1);
@@ -347,52 +380,34 @@ void concatenarStrings(char *a, char *b, char *c)
 }
 
 // 2.5 = Leer archivo de entrada y contar las frecuencias con que aparece cada byte
-void *contarFrecuenciasBytes()
+// Cada hilo abre su propio descriptor, cuenta su bloque del archivo en un
+// arreglo local y luego suma sus resultados al arreglo global dentro de la
+// seccion critica protegida por semMutex.
+void *contarFrecuenciasBytes(void *arg)
 {
-    // Leer archivo
-    inputFilePtr = fopen(inputFileName, "rb");
-    if (inputFilePtr == NULL)
+    Bloque *b = (Bloque *)arg;
+    ll locales[256] = {0};
+    FILE *f = fopen(inputFileName, "rb");
+    if (f == NULL)
     {
         fprintf(stderr, "ERROR: no se pudo abrir el archivo de entrada\n");
         exit(1);
     }
-    
-     // obtener tamaño del archivo
-    fseek(inputFilePtr, 0, SEEK_END);
-    int fileSize = ftell(inputFilePtr);
-    rewind(inputFilePtr);
-    // contar frecuencias de cada byte
-     while (1)
-    {   int numBytes;
-        sem_wait(&semEmpty);
-        sem_wait(&semMutex);
-
-        if (numBytes == fileSize)
-        {
-            sem_post(&semMutex);
-            sem_post(&semEmpty);
+    fseek(f, b->inicio, SEEK_SET);
+    for (long pos = b->inicio; pos < b->fin; pos++)
+    {
+        int ch = fgetc(f);
+        if (ch == EOF)
             break;
-        }
-        // contar frecuencias de cada byte
-        char ch;
-        while ((ch = fgetc(inputFilePtr)) != EOF)
-        {
-            frecuenciasBytes[ch]++;
-            numBytes++;
-        }
-        
-        sem_post(&semMutex);
-        sem_post(&semFull);
-        
-        if (numBytes == fileSize)
-        {
-            sem_post(&semEmpty);
-            break;
-        }
+        locales[(unsigned char)ch]++;
     }
-    // Cerrar archivo
-    fclose(inputFilePtr);
-    pthread_exit(0);
+    fclose(f);
+
+    sem_wait(&semMutex);
+    for (int i = 0; i < 256; i++)
+        frecuenciasBytes[i] += locales[i];
+    sem_post(&semMutex);
+    return NULL;
 }
 
 // 2.6 = Mostrar array con las frecuencias de cada byte
@@ -441,7 +456,7 @@ void buildHuffmanTree()
     // printPriorityQueue(&queue);
 
     // repetir hasta que solo haya un nodo en la cola
-    while (queue.size != 0)
+    while (queue.size > 0) // size es el indice del ultimo elemento: 0 = queda un solo nodo
     {
         // Sacar los 2 nodos con la frecuencia mas baja
         Node *left = peek(&queue);
@@ -556,7 +571,7 @@ void codificar()
     unsigned char value;
     // archivo de salida comprimido
     FILE *outFile;
-    outFile = fopen(archivoComprimido, "w");
+    outFile = fopen(archivoComprimido, "wb");
 
     // Leer archivo de entrada original
     inputFilePtr = fopen(inputFileName, "rb");
@@ -602,11 +617,23 @@ void decodificar()
 {
     // Leer archivo
     FILE *inputFile = fopen(archivoComprimido, "rb"); // archivo comprimido
-    FILE *outFile = fopen(archivoDescomprimido, "w"); // archivo de salida descomprimido
+    FILE *outFile = fopen(archivoDescomprimido, "wb"); // archivo de salida descomprimido
 
     unsigned char byte;
     int pos;
     Node *n = treeRoot;
+    ll total = getTotalFrecuencias();
+    ll escritos = 0;
+
+    // Caso especial: el archivo tiene un solo byte distinto (la raiz es hoja)
+    if (n != NULL && isLeaf(n))
+    {
+        for (ll i = 0; i < total; i++)
+            fwrite(&n->byte, 1, sizeof(unsigned char), outFile);
+        fclose(inputFile);
+        fclose(outFile);
+        return;
+    }
 
     while (fread(&byte, sizeof(unsigned char), 1, inputFile) > 0)
     {
@@ -635,7 +662,11 @@ void decodificar()
             // raiz
             if (isLeaf(n))
             {
-                fwrite(&n->byte, 1, sizeof(unsigned char), outFile);
+                if (escritos < total)
+                {
+                    fwrite(&n->byte, 1, sizeof(unsigned char), outFile);
+                    escritos++;
+                }
                 n = treeRoot;
             }
 
@@ -762,15 +793,11 @@ int getCantHojasArbol()
 // 3.4 - cantidad de hojas
 int getCantHojas(Node *node)
 {
+    if (node == NULL)
+        return 0;
     if (isLeaf(node))
-    {
-        numHojas++;
-    }
-    else
-    {
-        getCantHojas(node->left);
-        getCantHojas(node->right);
-    }
+        return 1;
+    return getCantHojas(node->left) + getCantHojas(node->right);
 }
 
 // 3.5 - total de frecuencias
